@@ -126,13 +126,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setOtherUserId(contactId);
 
       try {
-        // 1. Create call record
+        // 1. Create call record with status='ringing' (guest sees incoming call immediately)
         const callId = crypto.randomUUID();
         await zero.mutate.calls.insert({
           id: callId,
           created_by: currentUser.id,
           type: 'direct',
-          status: 'calling',
+          status: 'ringing',
           started_at: Date.now(),
           ended_at: null,
           summary: null,
@@ -168,21 +168,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
           created_at: Date.now(),
           updated_at: Date.now(),
         });
+        console.log('[CallContext] Created call with status=ringing, callId:', callId);
 
-        // 3. Request media stream
+        // 4. Request media stream
         await requestStream();
+        console.log('[CallContext] Got media stream');
 
         // Wait for stream to be ready
         await new Promise((resolve) => setTimeout(resolve, 500));
 
-        // 4. Create and send offer
+        // 5. Create and send WebRTC offer
+        console.log('[CallContext] Creating WebRTC offer...');
         const offer = await createOffer();
+        console.log('[CallContext] Created offer:', offer ? 'success' : 'null');
+
         if (offer) {
           await sendOffer(offer, contactId);
+          console.log('[CallContext] Sent offer to guest');
+        } else {
+          console.warn('[CallContext] createOffer returned null, skipping sendOffer');
         }
 
-        // 5. Navigate to call screen
+        // 6. Navigate to call screen
         navigate(`/call/${callId}`);
+        console.log('[CallContext] Navigated to call screen');
 
         setIsInitiating(false);
       } catch (err) {
@@ -198,69 +207,95 @@ export function CallProvider({ children }: { children: ReactNode }) {
    * Accept an incoming call
    */
   const acceptCall = useCallback(async () => {
+    console.log('[CallContext] acceptCall() called');
     if (!currentUser || !incomingCall) {
+      console.log('[CallContext] acceptCall() - No user or incoming call', { currentUser, incomingCall });
       setError('No incoming call');
       return;
     }
 
+    console.log('[CallContext] acceptCall() - Starting to accept call', incomingCall.id);
     setIsInitiating(true);
     setError(null);
 
     try {
-      // 1. Update call status to ringing
-      await zero.mutate.calls.update({
-        id: incomingCall.id,
-        status: 'ringing',
-        updated_at: Date.now(),
-      });
-
-      // 2. Find the caller (the other participant)
+      // 1. Find the caller (the other participant)
       const callerParticipant = participants.find(
         (p) => p.call_id === incomingCall.id && p.user_id !== currentUser.id
       );
 
       if (callerParticipant) {
         setOtherUserId(callerParticipant.user_id);
+        console.log('[CallContext] acceptCall() - Found caller:', callerParticipant.user_id);
+      } else {
+        console.error('[CallContext] acceptCall() - No caller participant found!');
+        setError('Caller not found');
+        setIsInitiating(false);
+        return;
       }
 
-      // 3. Request media stream
-      await requestStream();
-
-      // Wait for stream to be ready
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // 4. Update participant joined_at
+      // 2. Find my participant record
       const myParticipant = participants.find(
         (p) => p.call_id === incomingCall.id && p.user_id === currentUser.id
       );
 
-      if (myParticipant) {
-        await zero.mutate.call_participants.update({
-          id: myParticipant.id,
-          joined_at: Date.now(),
-          updated_at: Date.now(),
-        });
+      if (!myParticipant) {
+        console.error('[CallContext] acceptCall() - No participant record found for current user!');
+        setError('Participant record not found');
+        setIsInitiating(false);
+        return;
       }
 
-      // 5. Create and send answer (offer will be received via signaling hook)
-      const answer = await createAnswer();
-      if (answer && callerParticipant) {
-        await sendAnswer(answer, callerParticipant.user_id);
-      }
+      // 3. Request media stream
+      console.log('[CallContext] acceptCall() - Requesting media stream');
+      await requestStream();
 
-      // 6. Update call status to ongoing
+      // Wait for stream to be ready
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      console.log('[CallContext] acceptCall() - Media stream ready');
+
+      // 4. Update participant joined_at to mark as joined
+      console.log('[CallContext] acceptCall() - Updating participant joined_at');
+      const joinedAt = Date.now();
+      await zero.mutate.call_participants.update({
+        id: myParticipant.id,
+        joined_at: joinedAt,
+        updated_at: joinedAt,
+      });
+      console.log('[CallContext] acceptCall() - Participant updated with joined_at:', joinedAt);
+
+      // 5. Update call status to ongoing
+      console.log('[CallContext] acceptCall() - Updating call status to ongoing');
       await zero.mutate.calls.update({
         id: incomingCall.id,
         status: 'ongoing',
         updated_at: Date.now(),
       });
+      console.log('[CallContext] acceptCall() - Call status updated to ongoing');
 
-      // 7. Navigate to call screen
+      // 6. Wait for mutations to sync (critical!)
+      console.log('[CallContext] acceptCall() - Waiting for mutations to sync...');
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+
+      // 7. Create and send answer (offer will be received via signaling hook)
+      console.log('[CallContext] acceptCall() - Creating answer');
+      const answer = await createAnswer();
+      if (answer) {
+        console.log('[CallContext] acceptCall() - Sending answer to caller');
+        await sendAnswer(answer, callerParticipant.user_id);
+        console.log('[CallContext] acceptCall() - Answer sent');
+      } else {
+        console.warn('[CallContext] acceptCall() - createAnswer returned null');
+      }
+
+      // 8. Navigate to call screen
+      console.log('[CallContext] acceptCall() - Navigating to call screen');
       navigate(`/call/${incomingCall.id}`);
 
+      console.log('[CallContext] acceptCall() - Complete');
       setIsInitiating(false);
     } catch (err) {
-      console.error('Error accepting call:', err);
+      console.error('[CallContext] Error accepting call:', err);
       setError('Failed to accept call');
       setIsInitiating(false);
     }
@@ -270,9 +305,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
    * Decline an incoming call
    */
   const declineCall = useCallback(async () => {
-    if (!incomingCall) return;
+    console.log('[CallContext] declineCall() called');
+    if (!incomingCall) {
+      console.log('[CallContext] declineCall() - No incoming call');
+      return;
+    }
 
     try {
+      console.log('[CallContext] declineCall() - Declining call', incomingCall.id);
       await zero.mutate.calls.update({
         id: incomingCall.id,
         status: 'declined',
@@ -280,9 +320,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
         updated_at: Date.now(),
       });
 
-      console.log('Declined call');
+      console.log('[CallContext] declineCall() - Call declined successfully');
     } catch (err) {
-      console.error('Error declining call:', err);
+      console.error('[CallContext] Error declining call:', err);
       setError('Failed to decline call');
     }
   }, [incomingCall, zero]);
@@ -291,54 +331,88 @@ export function CallProvider({ children }: { children: ReactNode }) {
    * End the current call
    */
   const endCall = useCallback(async () => {
-    if (!currentCall || !currentUser) return;
+    console.log('[CallContext] endCall() called');
+    if (!currentCall || !currentUser) {
+      console.log('[CallContext] endCall() - No current call or user');
+      return;
+    }
+
+    console.log('[CallContext] endCall() - Ending call:', currentCall.id);
 
     try {
+      const now = Date.now();
+
       // 1. Find current user's participant record
       const myParticipant = participants.find(
         (p) => p.call_id === currentCall.id && p.user_id === currentUser.id
       );
 
-      if (myParticipant && myParticipant.joined_at) {
-        const now = Date.now();
-        const duration = Math.floor((now - myParticipant.joined_at) / 1000);
+      if (myParticipant) {
+        console.log('[CallContext] endCall() - Found my participant record');
 
-        // Update participant left_at and duration
-        await zero.mutate.call_participants.update({
-          id: myParticipant.id,
-          left_at: now,
-          duration_seconds: duration,
-          updated_at: now,
-        });
+        // Calculate duration if joined
+        const joined = myParticipant.joined_at || 0;
+        const hasJoined = joined > 0 && new Date(joined).getTime() !== 0;
+
+        if (hasJoined) {
+          const duration = Math.floor((now - new Date(joined).getTime()) / 1000);
+          console.log('[CallContext] endCall() - Call duration:', duration, 'seconds');
+
+          // Update participant left_at and duration
+          await zero.mutate.call_participants.update({
+            id: myParticipant.id,
+            left_at: now,
+            duration_seconds: duration,
+            updated_at: now,
+          });
+          console.log('[CallContext] endCall() - Updated participant with left_at');
+        } else {
+          // Never joined, just mark as left
+          console.log('[CallContext] endCall() - Never joined, marking as left');
+          await zero.mutate.call_participants.update({
+            id: myParticipant.id,
+            left_at: now,
+            updated_at: now,
+          });
+        }
+      } else {
+        console.warn('[CallContext] endCall() - No participant record found for current user!');
       }
 
-      // 2. Check if this was the last participant
-      const activeParticipants = participants.filter(
-        (p) => p.call_id === currentCall.id && !p.left_at
-      );
+      // 2. Always mark call as ended (for 1-to-1 calls, if either person ends it, call ends)
+      console.log('[CallContext] endCall() - Marking call as ended');
+      await zero.mutate.calls.update({
+        id: currentCall.id,
+        status: 'ended',
+        ended_at: now,
+        updated_at: now,
+      });
+      console.log('[CallContext] endCall() - Call marked as ended');
 
-      if (activeParticipants.length <= 1) {
-        // Update call status to ended
-        await zero.mutate.calls.update({
-          id: currentCall.id,
-          status: 'ended',
-          ended_at: Date.now(),
-          updated_at: Date.now(),
-        });
-      }
+      // 3. Wait for mutations to sync
+      console.log('[CallContext] endCall() - Waiting for mutations to sync...');
+      await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // 3. Close peer connection and stop media
+      // 4. Close peer connection and stop media
+      console.log('[CallContext] endCall() - Closing peer connection and stopping media');
       closePeerConnection();
       stopStream();
       setOtherUserId(null);
 
-      // 4. Navigate back to contacts
+      // 5. Navigate back to contacts
+      console.log('[CallContext] endCall() - Navigating to contacts');
       navigate('/contacts');
 
-      console.log('Ended call');
+      console.log('[CallContext] endCall() - Complete');
     } catch (err) {
-      console.error('Error ending call:', err);
+      console.error('[CallContext] Error ending call:', err);
       setError('Failed to end call');
+
+      // Try to clean up anyway
+      closePeerConnection();
+      stopStream();
+      setOtherUserId(null);
+      navigate('/contacts');
     }
   }, [currentCall, currentUser, participants, zero, closePeerConnection, stopStream, navigate]);
 

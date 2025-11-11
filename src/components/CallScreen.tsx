@@ -7,6 +7,29 @@ import { useAuth } from '../contexts/AuthContext';
 import type { ZeroSchema } from '../lib/zero-schema';
 
 /**
+ * Get a unique color gradient for a user based on their ID
+ */
+function getUserGradient(userId: string): string {
+  const gradients = [
+    'from-blue-500 to-blue-700',      // Blue
+    'from-purple-500 to-purple-700',  // Purple
+    'from-green-500 to-green-700',    // Green
+    'from-orange-500 to-orange-700',  // Orange
+    'from-pink-500 to-pink-700',      // Pink
+    'from-teal-500 to-teal-700',      // Teal
+  ];
+
+  // Simple hash function to get consistent color for same user
+  let hash = 0;
+  for (let i = 0; i < userId.length; i++) {
+    hash = userId.charCodeAt(i) + ((hash << 5) - hash);
+  }
+
+  const index = Math.abs(hash) % gradients.length;
+  return gradients[index];
+}
+
+/**
  * CallScreen Component
  * Active call UI with participant chips, live timer, and controls
  */
@@ -67,8 +90,11 @@ export function CallScreen() {
     );
   }
 
+  // Get unique gradient for current user
+  const gradient = currentUser ? getUserGradient(currentUser.id) : 'from-blue-500 to-blue-700';
+
   return (
-    <div className="flex flex-col min-h-screen bg-gradient-to-b from-blue-500 to-blue-700">
+    <div className={`flex flex-col min-h-screen bg-gradient-to-b ${gradient}`}>
       {/* Connection Status */}
       <div className="p-4 text-center">
         <p className="text-sm text-blue-100">

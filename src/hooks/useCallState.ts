@@ -40,9 +40,14 @@ export function useCallState(): UseCallStateReturn {
     if (!currentUser || !allCalls || !allParticipants) return null;
 
     // Find participant record for an ongoing or calling/ringing call
+    // Also check that the participant hasn't left the call yet
     const activeParticipant = allParticipants.find((p) => {
       const call = allCalls.find((c) => c.id === p.call_id);
-      return call && ['calling', 'ringing', 'ongoing'].includes(call.status);
+      return (
+        call &&
+        ['calling', 'ringing', 'ongoing'].includes(call.status) &&
+        !p.left_at // Participant hasn't left yet
+      );
     });
 
     if (!activeParticipant) return null;
@@ -61,11 +66,14 @@ export function useCallState(): UseCallStateReturn {
     // Find participant record where user is guest and call is ringing
     const incomingParticipant = allParticipants.find((p) => {
       const call = allCalls.find((c) => c.id === p.call_id);
+      // Check if joined_at is 0 or epoch time (meaning not actually joined)
+      const hasNotJoined = !p.joined_at || new Date(p.joined_at).getTime() === 0;
       return (
         call &&
         call.status === 'ringing' &&
         p.role === 'guest' &&
-        !p.joined_at // Haven't joined yet
+        hasNotJoined && // Haven't joined yet
+        !p.left_at // Haven't left/declined yet
       );
     });
 
